@@ -6,9 +6,9 @@ A hackathon-ready Streamlit application that turns a YouTube video transcript in
 
 - Accepts standard YouTube, Shorts, embed, and shortened links
 - Pulls public captions using `youtube-transcript-api`
-- Creates structured Gemini summaries with takeaways and timestamped moments
-- Lets the user choose summary length and tone
-- Displays the video, transcript, and a downloadable Markdown brief
+- Creates a concise, Gemini-powered video summary
+- Provides a transcript-grounded chatbot for follow-up questions about the video
+- Displays the video and offers a downloadable Markdown summary
 - Keeps the API key local to the browser session or `.env`
 
 ## Run locally
@@ -20,7 +20,7 @@ A hackathon-ready Streamlit application that turns a YouTube video transcript in
    pip install -r requirements.txt
    ```
 
-3. Copy `.env.example` to `.env` and set `GEMINI_API_KEY`, or paste the key in the app sidebar.
+3. Copy `.env.example` to `.env` and set `GEMINI_API_KEY`, or paste the key in the app sidebar. You may alternatively add `GOOGLE_API_KEY` to `.streamlit/secrets.toml`.
 4. Start the app:
 
    ```bash
@@ -33,7 +33,7 @@ Python · Streamlit · Google Gemini API · YouTube Transcript API
 
 ## Hackathon pitch
 
-**BriefTube** gives busy learners and professionals the core ideas of long-form video without losing the useful details. It fetches captions from a public YouTube video, asks Gemini to identify the central argument, key insights, and useful timestamped moments, then presents the result as a readable brief.
+**BriefTube** gives busy learners and professionals the core ideas of long-form video without losing the useful details. It fetches captions from a public YouTube video, asks Gemini for a concise brief, and lets users ask follow-up questions grounded in the video content.
 
 ## Notes
 
