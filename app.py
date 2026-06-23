@@ -1,4 +1,4 @@
-"""YouTube Video Summarizer and transcript-grounded chatbot."""
+"""YouTube Summarizer — Streamlit + Google Gemini."""
 
 import os
 import re
@@ -9,56 +9,31 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from youtube_transcript_api import YouTubeTranscriptApi
-from youtube_transcript_api._errors import NoTranscriptFound, TranscriptsDisabled, VideoUnavailable
+from youtube_transcript_api._errors import (
+    NoTranscriptFound,
+    TranscriptsDisabled,
+    VideoUnavailable,
+)
 
 load_dotenv()
 
 st.set_page_config(
-    page_title="YouTube Video Summarizer",
-    page_icon="🎬",
+    page_title="BriefTube | YouTube Summarizer",
+    page_icon="▶",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-SUMMARY_PROMPT = """You are an expert summarizer of YouTube videos. Create a concise, easy-to-read summary of this video transcript in no more than 250 words. Focus on the main arguments, key points, and overall takeaways. Structure it with a brief overview followed by clear bullet points. Do not include personal opinions or facts absent from the video.
 
-Video transcript:
-"""
-
-CHAT_PROMPT = """You are a helpful assistant for a YouTube video. Answer the user's question using only the video content below. Never invent facts. If the answer is not in the video, say that clearly. Refer to it as "the video", not "the transcript".
-
-Video content:
----
-{transcript}
----
-
-Conversation so far:
-{history}
-
-User question: {question}
-"""
-
-
-def get_secret_api_key() -> str:
-    """Read a key from .env first, then Streamlit's secrets file."""
-    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if key:
-        return key
-    try:
-        return st.secrets.get("GOOGLE_API_KEY", st.secrets.get("GEMINI_API_KEY", ""))
-    except Exception:
-        return ""
-
-
-def get_video_id(youtube_url: str) -> str | None:
-    """Extract the ID from standard, shortened, Shorts, and embed YouTube URLs."""
-    value = youtube_url.strip()
-    if re.fullmatch(r"[A-Za-z0-9_-]{11}", value):
-        return value
-    parsed = urlparse(value)
-    if parsed.netloc.lower() in {"youtu.be", "www.youtu.be"}:
+def extract_video_id(url: str) -> str | None:
+    """Extract a video ID from standard YouTube URL forms."""
+    url = url.strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", url):
+        return url
+    parsed = urlparse(url)
+    if parsed.netloc in {"youtu.be", "www.youtu.be"}:
         return parsed.path.strip("/").split("/")[0] or None
-    if "youtube.com" in parsed.netloc.lower():
+    if "youtube.com" in parsed.netloc:
         if parsed.path == "/watch":
             return parse_qs(parsed.query).get("v", [None])[0]
         match = re.match(r"^/(?:embed|shorts|live)/([A-Za-z0-9_-]{11})", parsed.path)
@@ -66,129 +41,121 @@ def get_video_id(youtube_url: str) -> str | None:
     return None
 
 
-def get_transcript_text(video_id: str) -> tuple[str, bool]:
-    """Get an English transcript when available, falling back to any transcript."""
+def get_transcript(video_id: str) -> list[dict]:
+    """Fetch English first, then any available manually/captions transcript."""
     api = YouTubeTranscriptApi()
     try:
-        fetched = api.fetch(video_id, languages=["en", "en-US", "en-GB"])
+        transcript = api.fetch(video_id, languages=["en", "en-US", "en-GB"])
     except NoTranscriptFound:
-        fetched = api.fetch(video_id)
-    raw_items = fetched.to_raw_data()
-    transcript = "\n".join(
-        f"[{int(item['start']) // 60:02d}:{int(item['start']) % 60:02d}] {item['text']}"
-        for item in raw_items
-    )
-    # The package does not consistently expose this field across versions.
-    return transcript, bool(getattr(fetched, "is_generated", False))
+        transcript = api.fetch(video_id)
+    return transcript.to_raw_data()
 
 
-def ask_gemini(api_key: str, prompt: str) -> str:
+def format_transcript(chunks: list[dict]) -> str:
+    lines = []
+    for item in chunks:
+        seconds = int(item["start"])
+        stamp = f"{seconds // 60:02d}:{seconds % 60:02d}"
+        lines.append(f"[{stamp}] {item['text']}")
+    return "\n".join(lines)
+
+
+def generate_summary(api_key: str, transcript: str, style: str, length: str) -> str:
     client = genai.Client(api_key=api_key)
+    prompt = f"""You are an excellent editor who creates useful, faithful summaries of YouTube videos.
+
+Summarize the following transcript in a {style.lower()} style and {length.lower()} length.
+Use Markdown and follow this exact structure:
+
+# What this video is about
+Write a 2–3 sentence overview.
+
+# Key takeaways
+Give 4–7 concise bullets. Preserve important facts, names, caveats, and numbers.
+
+# Timeline
+Give 3–6 helpful timestamped moments drawn only from timestamps in the transcript, using `MM:SS — topic`.
+
+# Bottom line
+One sharp sentence explaining the video’s central message.
+
+Do not invent information, links, or timestamps. If the transcript is uncertain, say so plainly.
+
+Transcript:
+{transcript}
+"""
     response = client.models.generate_content(
         model="gemini-2.5-flash",
         contents=prompt,
         config=types.GenerateContentConfig(temperature=0.25),
     )
-    if not response.text:
-        raise ValueError("Gemini did not return any text for this request.")
     return response.text
 
 
-def reset_video_state() -> None:
-    st.session_state.summary = None
-    st.session_state.transcript = None
-    st.session_state.video_id = None
-    st.session_state.messages = []
+st.markdown(
+    """<style>
+    .stApp { background: #08111f; color: #e8eef8; }
+    [data-testid="stHeader"] { background: transparent; }
+    .hero { max-width: 760px; margin: 4.5rem auto 2.2rem; text-align: center; }
+    .eyebrow { color: #59d6c7; font-size: .83rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+    .hero h1 { font-size: clamp(2.5rem, 7vw, 4.8rem); line-height: 1; margin: .5rem 0 .9rem; letter-spacing: -.06em; }
+    .hero h1 span { color: #59d6c7; }
+    .hero p { color: #aebdd1; font-size: 1.1rem; }
+    .stTextInput input { border-radius: 12px; }
+    .result { border: 1px solid #23334b; background: #0d1929; padding: 1.7rem 2rem; border-radius: 18px; }
+    .footnote { color: #8190a5; text-align: center; font-size: .82rem; margin-top: 3.5rem; }
+    </style>""",
+    unsafe_allow_html=True,
+)
 
-
-for key, default in {"summary": None, "transcript": None, "video_id": None, "messages": []}.items():
-    if key not in st.session_state:
-        st.session_state[key] = default
-
-default_key = get_secret_api_key()
 with st.sidebar:
     st.header("Settings")
     api_key = st.text_input(
         "Gemini API key",
-        value=default_key,
+        value=os.getenv("GEMINI_API_KEY", ""),
         type="password",
-        help="Use `.env` (GEMINI_API_KEY) or `.streamlit/secrets.toml` (GOOGLE_API_KEY) to avoid pasting it each time.",
+        help="Stored only for this session. You can also add it to a local .env file.",
     )
-    st.caption("Your key is only used to make Gemini requests and is not stored by the app.")
+    length = st.select_slider("Summary length", options=["Short", "Medium", "Detailed"], value="Medium")
+    style = st.selectbox("Summary style", ["Clear and practical", "Executive brief", "Study notes"])
+    st.caption("Get a free key from Google AI Studio.")
 
-st.title("🎬 YouTube Video Summarizer & Interactive Chatbot")
-st.markdown(
-    "Transform public YouTube videos into interactive learning tools. Get a concise summary, "
-    "then ask specific questions about what the video says."
-)
+st.markdown("""<div class="hero"><div class="eyebrow">CogNext Club VCE · GenAI Hackathon</div><h1>Get the point.<br><span>Skip the scroll.</span></h1><p>Paste a YouTube video and turn its transcript into an intelligent, useful brief in seconds.</p></div>""", unsafe_allow_html=True)
 
-st.header("1. Analyze a video")
-youtube_url = st.text_input(
-    "Enter a YouTube video URL",
-    placeholder="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-)
+url = st.text_input("YouTube URL", placeholder="https://www.youtube.com/watch?v=...", label_visibility="collapsed")
+left, center, right = st.columns([1.35, 1, 1.35])
+with center:
+    summarize = st.button("Summarize video  →", type="primary", use_container_width=True)
 
-if st.button("Analyze video", type="primary"):
-    video_id = get_video_id(youtube_url)
+if summarize:
+    video_id = extract_video_id(url)
     if not video_id:
-        st.error("Enter a valid YouTube URL or an 11-character video ID.")
+        st.error("Please enter a valid YouTube video URL (or 11-character video ID).")
     elif not api_key:
-        st.error("Add your Gemini API key in the sidebar, `.env`, or Streamlit secrets.")
+        st.error("Add your Gemini API key in the sidebar or `GEMINI_API_KEY` to `.env`.")
     else:
         try:
-            with st.status("Analyzing the video…", expanded=True) as status:
-                st.write("Fetching public captions")
-                transcript, is_generated = get_transcript_text(video_id)
-                st.write("Creating the summary with Gemini")
-                summary = ask_gemini(api_key, SUMMARY_PROMPT + transcript)
-                reset_video_state()
-                st.session_state.summary = summary
-                st.session_state.transcript = transcript
-                st.session_state.video_id = video_id
-                status.update(label="Analysis complete", state="complete", expanded=False)
-            if is_generated:
-                st.info("🤖 This video uses auto-generated captions, so wording may be imperfect.")
-            else:
-                st.success("Analysis complete! You can now chat with the video.")
+            with st.status("Reading the video…", expanded=True) as status:
+                st.write("Fetching the public transcript")
+                transcript_chunks = get_transcript(video_id)
+                transcript = format_transcript(transcript_chunks)
+                st.write("Asking Gemini to create your brief")
+                summary = generate_summary(api_key, transcript, style, length)
+                status.update(label="Your summary is ready", state="complete", expanded=False)
+            st.video(f"https://www.youtube.com/watch?v={video_id}")
+            st.markdown('<div class="result">', unsafe_allow_html=True)
+            st.markdown(summary)
+            st.markdown("</div>", unsafe_allow_html=True)
+            st.download_button("Download summary", summary, file_name="youtube-summary.md", mime="text/markdown")
+            with st.expander("View transcript used for this summary"):
+                st.text(transcript)
         except TranscriptsDisabled:
-            st.error("This creator has disabled captions for this video.")
-        except (NoTranscriptFound, VideoUnavailable):
-            st.error("A usable transcript could not be found. Try a public video with captions.")
+            st.error("This creator has disabled transcripts for this video. Try another video with captions.")
+        except NoTranscriptFound:
+            st.error("No transcript is available for this video. Auto-generated captions may not be ready yet.")
+        except VideoUnavailable:
+            st.error("YouTube says this video is unavailable. Check that the link is public and correct.")
         except Exception as error:
-            st.error(f"Could not analyze this video: {error}")
+            st.error(f"Something went wrong: {error}")
 
-if st.session_state.summary:
-    st.divider()
-    st.video(f"https://www.youtube.com/watch?v={st.session_state.video_id}")
-    st.header("2. Video summary")
-    st.info(st.session_state.summary)
-    st.download_button("Download summary", st.session_state.summary, "youtube-summary.md", "text/markdown")
-
-    st.header("3. Chat with the video")
-    for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
-
-    if question := st.chat_input("Ask a question about the video…"):
-        st.session_state.messages.append({"role": "user", "content": question})
-        with st.chat_message("user"):
-            st.markdown(question)
-        with st.chat_message("assistant"):
-            with st.spinner("Thinking…"):
-                try:
-                    history = "\n".join(
-                        f"{message['role'].title()}: {message['content']}"
-                        for message in st.session_state.messages[:-1]
-                    ) or "No previous messages."
-                    answer = ask_gemini(
-                        api_key,
-                        CHAT_PROMPT.format(
-                            transcript=st.session_state.transcript,
-                            history=history,
-                            question=question,
-                        ),
-                    )
-                    st.markdown(answer)
-                    st.session_state.messages.append({"role": "assistant", "content": answer})
-                except Exception as error:
-                    st.error(f"The AI response failed: {error}")
+st.markdown('<p class="footnote">Built with Streamlit, YouTube Transcript API, and Google Gemini · Made for curious people with finite time.</p>', unsafe_allow_html=True)
